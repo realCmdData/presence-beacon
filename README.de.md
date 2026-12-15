@@ -2,20 +2,22 @@
 
 [English](README.md) · **Deutsch**
 
-Zeigt deinen Microsoft-Teams-Status auf einem [Kuando Busylight](https://busylight.com/) an. Presence Beacon ist eine kleine, in Rust geschriebene Windows-App im Infobereich der Taskleiste, die das Licht direkt über USB steuert.
+Zeigt deinen Status aus Microsoft Teams und Wildix Collaboration 7 auf einem [Kuando Busylight](https://busylight.com/) an. Presence Beacon ist eine kleine, in Rust geschriebene Windows-App im Infobereich der Taskleiste, die das Licht direkt über USB steuert.
 
 - **Keine Anmeldung.** Keine Azure-App-Registrierung, kein Microsoft Graph, keine Zustimmung durch Admins.
 - **Keine Herstellersoftware.** App und SDK von Kuando werden nicht benötigt.
 - **Klein.** Eine EXE, kein Fenster, kein Dienst.
 - **Deutsch und Englisch.** App und Installer richten sich nach der Windows-Anzeigesprache.
 
-| Teams-Status | Standardfarbe |
-|---|---|
-| Verfügbar | 🟢 Grün |
-| Beschäftigt, im Anruf oder in einer Besprechung | 🔴 Rot |
-| Nicht stören | 🔴 Rot |
-| Abwesend, Bin gleich zurück | 🟡 Gelb |
-| Offline oder Teams ist beendet | ⚫ Aus |
+| Teams-Status | Wildix-Status | Standardfarbe |
+|---|---|---|
+| Verfügbar | Verfügbar | 🟢 Grün |
+| Beschäftigt, im Anruf oder in einer Besprechung | Beschäftigt, im Anruf | 🔴 Rot |
+| Nicht stören | – | 🔴 Rot |
+| Abwesend, Bin gleich zurück | Abwesend | 🟡 Gelb |
+| Offline oder Teams ist beendet | Offline oder Collaboration 7 ist beendet | ⚫ Aus |
+
+Laufen beide Apps, gilt der erste zutreffende Status in dieser Reihenfolge: Nicht stören, Beschäftigt, Abwesend, Verfügbar, Offline. Bei einem Wildix-Anruf wird das Licht also rot, auch wenn Teams „Verfügbar“ meldet. Jede der beiden Apps funktioniert auch allein.
 
 ## Installation
 
@@ -24,7 +26,7 @@ Zeigt deinen Microsoft-Teams-Status auf einem [Kuando Busylight](https://busylig
 
 Die App startet sofort und danach bei jeder Windows-Anmeldung. Der Installer ist nicht signiert, deshalb kann Windows SmartScreen eine Warnung anzeigen.
 
-**Voraussetzungen:** Windows 10 oder 11 (64 Bit), das neue Microsoft Teams und ein Kuando Busylight Alpha oder Omega. Beende andere Programme, die das Licht steuern, sonst überschreiben sie sich gegenseitig.
+**Voraussetzungen:** Windows 10 oder 11 (64 Bit), das neue Microsoft Teams oder Wildix Collaboration 7 (Desktop-App mit WIService) und ein Kuando Busylight Alpha oder Omega. Beende andere Programme, die das Licht steuern, sonst überschreiben sie sich gegenseitig.
 
 Deinstallieren kannst du die App unter *Einstellungen → Apps → Installierte Apps*.
 
@@ -34,7 +36,7 @@ Das Symbol im Infobereich zeigt die aktuelle Farbe. Ein Klick darauf öffnet das
 
 | Eintrag | Funktion |
 |---|---|
-| Status manuell setzen | Zeigt einen festen Status oder schaltet das Licht aus, bis du wieder *Teams folgen* wählst oder die App neu startest |
+| Status manuell setzen | Zeigt einen festen Status oder schaltet das Licht aus, bis du wieder *Teams und Wildix folgen* wählst oder die App neu startest |
 | Farben | Legt die Farbe für jeden Status fest |
 | Helligkeit | 10 bis 100 % |
 | Mit Windows starten | Schaltet den Autostart ein oder aus |
@@ -55,7 +57,7 @@ Abgesehen von dieser Prüfung baut die App keine Netzwerkverbindungen auf.
 
 ## Funktionsweise
 
-**Status.** Das neue Teams schreibt sein Taskleisten-Symbol in eine lokale Protokolldatei:
+**Teams-Status.** Das neue Teams schreibt sein Taskleisten-Symbol in eine lokale Protokolldatei:
 
 ```
 SetBadge Setting badge: GlyphBadge{"busy"}, overlay: Keine Elemente, Status Beschäftigt
@@ -64,14 +66,22 @@ SetBadge Setting badge: NumericBadge{2}, overlay: 2 Elemente, Status Beschäftig
 
 Presence Beacon liest alle 2 Sekunden die neuen Zeilen. Bei ungelesenen Nachrichten bleibt nur der übersetzte Text übrig. Was er bedeutet, lernt die App aus den Zeilen, die zusätzlich ein Symbol nennen. So braucht sie keine Übersetzungstabelle. Getestet wurde sie mit Teams auf Deutsch.
 
+**Wildix-Status.** Collaboration 7 meldet jeden Statuswechsel an das lokale Hilfsprogramm WIService. Das schreibt ihn in `%APPDATA%\Wildix\WIService\wislog.txt`:
+
+```
+recv [wss:8] <- 'https://app.wildix.com' (340): {…,"message":"M_HEADSET","msgdata":{"command":"setpresence","presence":{"extra":{…,"device-show":"registered",…},"show":"available",…}},…}
+```
+
+`show` ist der Status, und `device-show` steht während eines Anrufs auf `talking`. Wenn es nur klingelt, ändert sich die Farbe nicht.
+
 **Licht.** Die App sendet 64 Byte große HID-Reports mit der Farbe und einem Keepalive von 15 Sekunden. Endet die App aus irgendeinem Grund, schaltet sich das Licht von selbst aus.
 
-**Grenzen.** Das Format der Teams-Protokolle ist nicht dokumentiert und kann sich mit jedem Teams-Update ändern. Das klassische Teams wird nicht unterstützt.
+**Grenzen.** Beide Protokollformate sind nicht dokumentiert und können sich mit jedem Update von Teams oder Wildix ändern. Das klassische Teams und Wildix im Browser werden nicht unterstützt. WIService kann ein Busylight über seine Headset-Integration auch selbst erkennen, deshalb können sich beide kurz überschreiben.
 
 ## Fehlerbehebung
 
 - **Das Licht bleibt aus:** Bewege den Mauszeiger auf das Symbol im Infobereich. Dort steht, ob ein Licht verbunden ist und welcher Status erkannt wurde.
-- **Die Farbe stimmt nicht:** Prüfe, ob unter *Status manuell setzen* der Eintrag *Teams folgen* ausgewählt ist, und öffne dann das Protokoll. Weicht es von Teams ab, [erstelle bitte ein Issue](https://github.com/realCmdData/presence-beacon/issues) mit deiner Teams-Version und Anzeigesprache. Hänge keine Teams-Protokolle an, denn sie enthalten persönliche Daten.
+- **Die Farbe stimmt nicht:** Prüfe, ob unter *Status manuell setzen* der Eintrag *Teams und Wildix folgen* ausgewählt ist, und öffne dann das Protokoll. Weicht es von Teams oder Wildix ab, [erstelle bitte ein Issue](https://github.com/realCmdData/presence-beacon/issues) mit Version und Anzeigesprache der betroffenen App. Hänge keine Protokolle von Teams oder Wildix an, denn sie enthalten persönliche Daten.
 
 ## Selbst bauen
 
@@ -79,7 +89,7 @@ Du brauchst [Rust](https://rustup.rs/) mit der MSVC-Toolchain und [Inno Setup 6]
 
 ```powershell
 cargo test                 # Unit-Tests
-cargo test -- --ignored    # braucht zusätzlich ein angeschlossenes Licht und Teams
+cargo test -- --ignored    # braucht zusätzlich ein angeschlossenes Licht, Teams und Wildix
 .\build.ps1                # erzeugt dist\PresenceBeaconSetup.exe und dist\version.txt
 ```
 
@@ -102,4 +112,4 @@ Das USB-Protokoll basiert auf der Arbeit von [busylight-core](https://github.com
 
 [GNU General Public License v3.0](LICENSE) (GPL-3.0-only). Du darfst die App nutzen, verändern und weitergeben. Wenn du eine Version davon verbreitest, musst du den Quellcode unter derselben Lizenz bereitstellen.
 
-Dies ist ein unabhängiges Projekt. Es steht in keiner Verbindung zu Plenom (Kuando) oder Microsoft und wird von ihnen nicht unterstützt.
+Dies ist ein unabhängiges Projekt. Es steht in keiner Verbindung zu Plenom (Kuando), Microsoft oder Wildix und wird von ihnen nicht unterstützt.

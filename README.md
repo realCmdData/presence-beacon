@@ -2,20 +2,22 @@
 
 **English** · [Deutsch](README.de.md)
 
-Makes a [Kuando Busylight](https://busylight.com/) follow your Microsoft Teams status. It is a small Windows tray app written in Rust that talks to the light directly over USB.
+Makes a [Kuando Busylight](https://busylight.com/) follow your status in Microsoft Teams and Wildix Collaboration 7. It is a small Windows tray app written in Rust that talks to the light directly over USB.
 
 - **No sign-in.** No Azure app registration, no Microsoft Graph, no admin consent.
 - **No vendor software.** The Kuando app and SDK are not needed.
 - **Small.** One exe, no window, no service.
 - **English and German.** The app and the installer follow the Windows display language.
 
-| Teams status | Default colour |
-|---|---|
-| Available | 🟢 Green |
-| Busy, in a call or meeting | 🔴 Red |
-| Do not disturb | 🔴 Red |
-| Away, Be right back | 🟡 Yellow |
-| Offline, or Teams is closed | ⚫ Off |
+| Teams status | Wildix status | Default colour |
+|---|---|---|
+| Available | Available | 🟢 Green |
+| Busy, in a call or meeting | Busy, in a call | 🔴 Red |
+| Do not disturb | – | 🔴 Red |
+| Away, Be right back | Away | 🟡 Yellow |
+| Offline, or Teams is closed | Offline, or Collaboration 7 is closed | ⚫ Off |
+
+If both apps are running, the first match in this order wins: Do not disturb, Busy, Away, Available, Offline. A Wildix call therefore turns the light red even if Teams says Available. Either app also works on its own.
 
 ## Install
 
@@ -24,7 +26,7 @@ Makes a [Kuando Busylight](https://busylight.com/) follow your Microsoft Teams s
 
 The app starts right away and then every time you sign in to Windows. The installer is not code-signed, so Windows SmartScreen may show a warning.
 
-**Requirements:** 64-bit Windows 10 or 11, the new Microsoft Teams, and a Kuando Busylight Alpha or Omega. Quit other software that controls the light, because the two would overwrite each other.
+**Requirements:** 64-bit Windows 10 or 11, the new Microsoft Teams or Wildix Collaboration 7 (desktop app with WIService), and a Kuando Busylight Alpha or Omega. Quit other software that controls the light, because the two would overwrite each other.
 
 To uninstall, use *Settings → Apps → Installed apps*.
 
@@ -34,7 +36,7 @@ The tray icon shows the current colour. Click it for:
 
 | Item | What it does |
 |---|---|
-| Manual override | Shows a fixed status, or turns the light off, until you choose *Follow Teams* again or restart the app |
+| Manual override | Shows a fixed status, or turns the light off, until you choose *Follow Teams and Wildix* again or restart the app |
 | Colours | Sets the colour for each status |
 | Brightness | 10 to 100 % |
 | Start with Windows | Turns autostart on or off |
@@ -55,7 +57,7 @@ Apart from this check, the app makes no network connections.
 
 ## How it works
 
-**Status.** The new Teams writes its taskbar badge to a local log file. These lines are from a German Teams:
+**Teams status.** The new Teams writes its taskbar badge to a local log file. These lines are from a German Teams:
 
 ```
 SetBadge Setting badge: GlyphBadge{"busy"}, overlay: Keine Elemente, Status Beschäftigt
@@ -64,14 +66,22 @@ SetBadge Setting badge: NumericBadge{2}, overlay: 2 Elemente, Status Beschäftig
 
 Presence Beacon reads new log lines every 2 seconds. With unread messages, only the translated label is left, so the app learns what each label means from the lines that also have a glyph. That way it does not need a translation table. It has been tested with Teams in German.
 
+**Wildix status.** Collaboration 7 reports every status change to its local helper WIService, which writes it to `%APPDATA%\Wildix\WIService\wislog.txt`:
+
+```
+recv [wss:8] <- 'https://app.wildix.com' (340): {…,"message":"M_HEADSET","msgdata":{"command":"setpresence","presence":{"extra":{…,"device-show":"registered",…},"show":"available",…}},…}
+```
+
+`show` is the status and `device-show` is `talking` during a call. A ringing phone does not change the colour.
+
 **Light.** The app sends 64-byte HID reports with the colour and a 15-second keepalive. If the app stops for any reason, the light turns itself off.
 
-**Limits.** The Teams log format is undocumented and can change with any Teams update. Classic Teams is not supported.
+**Limits.** Both log formats are undocumented and can change with any Teams or Wildix update. Classic Teams is not supported, and neither is Wildix in a browser. WIService can also detect a Busylight through its headset integration, so the two may briefly overwrite each other.
 
 ## Troubleshooting
 
 - **The light stays off:** hover over the tray icon. It shows whether a light is connected and which status was detected.
-- **The colour is wrong:** check that *Manual override* is set to *Follow Teams*, then choose *Open log*. If the log disagrees with Teams, please [open an issue](https://github.com/realCmdData/presence-beacon/issues) with your Teams version and display language. Do not attach Teams logs, because they contain personal data.
+- **The colour is wrong:** check that *Manual override* is set to *Follow Teams and Wildix*, then choose *Open log*. If the log disagrees with Teams or Wildix, please [open an issue](https://github.com/realCmdData/presence-beacon/issues) with the version and display language of that app. Do not attach Teams or Wildix logs, because they contain personal data.
 
 ## Build
 
@@ -79,7 +89,7 @@ You need [Rust](https://rustup.rs/) with the MSVC toolchain and [Inno Setup 6](h
 
 ```powershell
 cargo test                 # unit tests
-cargo test -- --ignored    # also needs a connected light and Teams
+cargo test -- --ignored    # also needs a connected light, Teams and Wildix
 .\build.ps1                # creates dist\PresenceBeaconSetup.exe and dist\version.txt
 ```
 
@@ -102,4 +112,4 @@ The USB protocol is based on the work in [busylight-core](https://github.com/Jny
 
 [GNU General Public License v3.0](LICENSE) (GPL-3.0-only). You may use, change and share it. If you distribute a version of it, you must provide its source code under the same license.
 
-This is an independent project. It is not affiliated with or endorsed by Plenom (Kuando) or Microsoft.
+This is an independent project. It is not affiliated with or endorsed by Plenom (Kuando), Microsoft or Wildix.

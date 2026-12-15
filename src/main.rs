@@ -16,6 +16,7 @@ const APP_ID: &str = "PresenceBeacon"; // data folder, autostart value and mutex
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://github.com/realCmdData/presence-beacon/releases";
 const TEAMS_LOGS: &str = r"Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams\Logs"; // below %LOCALAPPDATA%
+const WILDIX_LOG: &str = r"Wildix\WIService\wislog.txt"; // below %APPDATA%
 const UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 
 // Kuando VID/PIDs (Alpha + Omega, incl. the older Microchip-VID Alpha).
@@ -72,6 +73,21 @@ fn category(teams: &str) -> usize {
         3
     } else {
         OFFLINE // also "Unknown"
+    }
+}
+
+/// Teams and Wildix together: the status that asks for the most quiet wins. Away beats Available because
+/// only Teams notices that the user has left the PC.
+fn combine(teams: Option<usize>, wildix: Option<usize>) -> Option<usize> {
+    [2, 1, 3, 0, OFFLINE].into_iter().find(|&c| teams == Some(c) || wildix == Some(c))
+}
+
+/// Status as (log text, translated text).
+fn status_text(status: Option<usize>, running: bool) -> (&'static str, &'static str) {
+    match status {
+        Some(c) => (CATEGORIES[c], category_name(c)),
+        None if running => ("unknown", t("unknown", "unbekannt")),
+        None => ("not running", t("not running", "nicht gestartet")),
     }
 }
 
@@ -138,13 +154,15 @@ enum Action {
 
 struct App {
     teams_logs: PathBuf,
+    wildix_log: PathBuf,
     data: PathBuf,
     settings: Settings,
     forced: Option<usize>,
     tail: Tail,
+    wildix: Wildix,
     api: Option<hidapi::HidApi>,
     log: Option<File>,
-    last_teams: String,
+    last_logged: [&'static str; 2], // Teams, Wildix
     last_ui: (String, [u8; 3]),
     tray: TrayIcon,
     checks: Vec<(CheckMenuItem, Action)>,
@@ -182,7 +200,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let overrides = Submenu::new(t("Manual override", "Status manuell setzen"), true);
-    overrides.append(&check(t("Follow Teams", "Teams folgen"), Action::Follow))?;
+    overrides.append(&check(t("Follow Teams and Wildix", "Teams und Wildix folgen"), Action::Follow))?;
     overrides.append(&PredefinedMenuItem::separator())?;
     for c in 0..OFFLINE {
         overrides.append(&check(category_name(c), Action::Force(c)))?;
@@ -232,13 +250,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut app = App {
         teams_logs: local.join(TEAMS_LOGS),
+        wildix_log: PathBuf::from(env::var_os("APPDATA").ok_or("APPDATA not set")?).join(WILDIX_LOG),
         settings: Settings::load(&data.join("settings.ini")),
         log: File::create(data.join("presence-beacon.log")).ok(),
         data,
         forced: None,
         tail: Tail::default(),
+        wildix: Wildix::default(),
         api: None,
-        last_teams: String::new(),
+        last_logged: [""; 2],
         last_ui: (String::new(), [0; 3]),
         tray,
         checks,
@@ -347,26 +367,31 @@ impl App {
     }
 
     fn tick(&mut self) {
-        let running = teams_running();
+        let running = process_running("ms-teams.exe");
         let teams = if running { self.tail.poll(&self.teams_logs) } else { None };
-        let (teams_text, shown_text) = match teams {
-            Some(c) => (CATEGORIES[c], category_name(c)),
-            None if running => ("unknown", t("unknown", "unbekannt")),
-            None => ("not running", t("not running", "nicht gestartet")),
-        };
-        if self.last_teams != teams_text {
+        let wildix_running = process_running("Wildix Collaboration 7.exe");
+        let wildix = self.wildix.poll(&self.wildix_log, wildix_running);
+        let (teams_text, teams_shown) = status_text(teams, running);
+        let (wildix_text, wildix_shown) = status_text(wildix, wildix_running);
+        let [last_teams, last_wildix] = std::mem::replace(&mut self.last_logged, [teams_text, wildix_text]);
+        if last_teams != teams_text {
             self.write_log(&format!("Teams: {teams_text}"));
-            self.last_teams = teams_text.into();
+        }
+        if last_wildix != wildix_text {
+            self.write_log(&format!("Wildix: {wildix_text}"));
         }
         self.poll_update();
 
-        let cat = self.forced.or(teams).unwrap_or(OFFLINE);
+        let cat = self.forced.or(combine(teams, wildix)).unwrap_or(OFFLINE);
         let [r, g, b] = self.settings.rgb(cat);
         // Resent every tick: handles hot-plugging, and the keepalive makes the light
         // switch itself off ~15 s after this app stops (logoff, crash, uninstall).
         let lights = send(&mut self.api, &[command([0x10, 0, r, g, b, 0, 0, 0]), command([0x8F, 0, 0, 0, 0, 0, 0, 0])]);
 
-        let mut status = format!("Teams: {shown_text}");
+        let mut status = format!("Teams: {teams_shown}");
+        if wildix_running {
+            status += &format!(" · Wildix: {wildix_shown}");
+        }
         if let Some(c) = self.forced {
             let name = if c == LIGHT_OFF { t("light off", "Licht aus") } else { category_name(c) };
             status += &format!(" ({}: {name})", t("override", "manuell"));
@@ -465,7 +490,7 @@ fn now() -> String {
     format!("{}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
 }
 
-fn teams_running() -> bool {
+fn process_running(exe: &str) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
     unsafe {
@@ -479,7 +504,7 @@ fn teams_running() -> bool {
         let mut ok = Process32FirstW(snap, &mut e);
         while ok != 0 {
             let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case("ms-teams.exe") {
+            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(exe) {
                 found = true;
                 break;
             }
@@ -545,6 +570,54 @@ fn sha256(bytes: &[u8]) -> String {
     out.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Returns the complete lines added since `pos`; a half-written line is re-read next time.
+fn read_new(path: &Path, pos: &mut u64) -> std::io::Result<String> {
+    let mut f = File::open(path)?;
+    if f.metadata()?.len() < *pos {
+        *pos = 0;
+    }
+    let mut buf = Vec::new();
+    f.seek(SeekFrom::Start(*pos))?;
+    f.read_to_end(&mut buf)?;
+    buf.truncate(buf.iter().rposition(|&c| c == b'\n').map_or(0, |nl| nl + 1));
+    *pos += buf.len() as u64;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Follows the log of WIService, the helper that Wildix Collaboration 7 reports its status to.
+#[derive(Default)]
+struct Wildix {
+    pos: u64,
+    status: Option<usize>,
+}
+
+impl Wildix {
+    fn poll(&mut self, log: &Path, running: bool) -> Option<usize> {
+        if let Ok(text) = read_new(log, &mut self.pos) {
+            self.status = text.lines().filter_map(wildix_status).last().or(self.status);
+        }
+        if !running {
+            self.status = None; // WIService keeps running, so its last line would be stale on the next start
+        }
+        self.status
+    }
+}
+
+/// `... {"message":"M_HEADSET","msgdata":{"command":"setpresence","presence":{"extra":{...,"device-show":"registered",...},"show":"dnd",...}}}`
+fn wildix_status(line: &str) -> Option<usize> {
+    let (_, presence) = line.split_once(r#""message":"M_HEADSET","msgdata":{"command":"setpresence","#)?;
+    let has = |field: &str| presence.contains(field);
+    Some(if has(r#""device-show":"talking""#) || has(r#""show":"dnd""#) {
+        1 // Wildix calls "dnd" Busy
+    } else if has(r#""show":"away""#) {
+        3
+    } else if has(r#""show":"unavailable""#) {
+        OFFLINE
+    } else {
+        0 // "available", or no "show" right after sign-in
+    })
+}
+
 /// Follows the new-Teams logs and remembers the last reported status.
 #[derive(Default)]
 struct Tail {
@@ -577,25 +650,11 @@ impl Tail {
                 self.path = Some(p.clone());
                 self.pos = 0;
             }
-            let _ = self.read_new(p);
+            if let Ok(text) = read_new(p, &mut self.pos) {
+                self.scan(&text);
+            }
         }
         self.badge.or(self.action)
-    }
-
-    fn read_new(&mut self, path: &Path) -> std::io::Result<()> {
-        let mut f = File::open(path)?;
-        if f.metadata()?.len() < self.pos {
-            self.pos = 0;
-        }
-        let mut buf = Vec::new();
-        f.seek(SeekFrom::Start(self.pos))?;
-        f.read_to_end(&mut buf)?;
-        // Only consume complete lines; a half-written line is re-read next time.
-        if let Some(nl) = buf.iter().rposition(|&c| c == b'\n') {
-            self.scan(&String::from_utf8_lossy(&buf[..=nl]));
-            self.pos += nl as u64 + 1;
-        }
-        Ok(())
     }
 
     /// The taskbar badge is what the user sees in Teams, so it wins. UserPresenceAction can lag behind
@@ -664,6 +723,57 @@ mod tests {
         fs::write(&b, "startup\n".to_string() + &line("available")).unwrap();
         assert_eq!(t.poll(&dir), Some(0));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wildix_log_and_combined_status() {
+        let line = |device: &str, show: &str| {
+            format!(
+                "15/12/2026 16:13:02.381527|00004|info |WebSocketServiceImpl.cpp:325     (server) recv [wss:8] <- 'https://app.wildix.com' (340): \
+                 {{\"id\":\"1\",\"message\":\"M_HEADSET\",\"msgdata\":{{\"command\":\"setpresence\",\"presence\":{{\"extra\":{{\"call\":{{\"name\":\"\",\"number\":\"\"}},\
+                 \"device-show\":\"{device}\",\"location\":{{\"address\":\"\",\"lat\":\"\",\"lng\":\"\"}}}},{show}\"status\":\"\",\"type\":\"available\",\"until\":\"\"}}}}}}\r\n"
+            )
+        };
+        let log = env::temp_dir().join("presence-beacon-wildix-test.txt");
+        let _ = fs::remove_file(&log);
+        let mut w = Wildix::default();
+        assert_eq!(w.poll(&log, true), None); // WIService not installed
+        let mut text = String::from("drawing trayicon 5 with presence ''\r\n");
+        for (device, show, want) in [
+            ("registered", r#""show":"unavailable","#, OFFLINE),
+            ("registered", "", 0),
+            ("registered", r#""show":"available","#, 0),
+            ("registered", r#""show":"away","#, 3),
+            ("registered", r#""show":"dnd","#, 1),
+            ("ringing", r#""show":"available","#, 0),
+            ("talking", r#""show":"available","#, 1),
+        ] {
+            text += &line(device, show);
+            fs::write(&log, &text).unwrap();
+            assert_eq!(w.poll(&log, true), Some(want), "{device} {show}");
+        }
+        assert_eq!(w.poll(&log, true), Some(1)); // nothing new
+        fs::write(&log, line("registered", r#""show":"away","#)).unwrap(); // log started over
+        assert_eq!(w.poll(&log, true), Some(3));
+        assert_eq!(w.poll(&log, false), None);
+        assert_eq!(w.poll(&log, true), None); // the old status does not come back
+        fs::remove_file(&log).unwrap();
+
+        assert_eq!(combine(Some(0), Some(1)), Some(1)); // a Wildix call while Teams is free
+        assert_eq!(combine(Some(3), Some(0)), Some(3));
+        assert_eq!(combine(Some(OFFLINE), Some(0)), Some(0));
+        assert_eq!(combine(Some(2), None), Some(2));
+        assert_eq!(combine(None, None), None);
+    }
+
+    /// Needs Wildix Collaboration 7: `cargo test -- --ignored --nocapture live`.
+    #[test]
+    #[ignore]
+    fn live_wildix_status() {
+        let log = PathBuf::from(env::var_os("APPDATA").unwrap()).join(WILDIX_LOG);
+        let status = Wildix::default().poll(&log, process_running("Wildix Collaboration 7.exe")).map(|c| CATEGORIES[c]);
+        println!("Wildix: {status:?}");
+        assert!(status.is_some());
     }
 
     #[test]
