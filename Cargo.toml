@@ -1,0 +1,23 @@
+[package]
+name = "presence-beacon"
+version = "1.2.0"
+edition = "2021"
+
+[dependencies]
+hidapi = { version = "2", default-features = false, features = ["windows-native"] }
+tray-icon = "0.28.0"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Com_Urlmon",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
