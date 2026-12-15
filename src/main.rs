@@ -1,10 +1,12 @@
 // No console window: runs silently in the tray.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod sync;
+
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 use std::{collections::HashMap, env, process::Command, ptr::null_mut, thread};
 
@@ -18,6 +20,8 @@ const RELEASES: &str = "https://github.com/realCmdData/presence-beacon/releases"
 const TEAMS_LOGS: &str = r"Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams\Logs"; // below %LOCALAPPDATA%
 const WILDIX_LOG: &str = r"Wildix\WIService\wislog.txt"; // below %APPDATA%
 const UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+const SYNC_RETRY: Duration = Duration::from_secs(60);
+const SYNC_TRIES: u32 = 5;
 
 // Kuando VID/PIDs (Alpha + Omega, incl. the older Microchip-VID Alpha).
 const DEVICES: &[(u16, u16)] = &[
@@ -96,11 +100,12 @@ struct Settings {
     colors: [usize; 5], // PALETTE index per category
     brightness: u8,
     auto_update: bool,
+    sync: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { colors: [0, 1, 1, 2, 8], brightness: 100, auto_update: true }
+        Settings { colors: [0, 1, 1, 2, 8], brightness: 100, auto_update: true, sync: false }
     }
 }
 
@@ -116,6 +121,8 @@ impl Settings {
                 }
             } else if k == "AutoUpdate" {
                 s.auto_update = v != "off";
+            } else if k == "SyncStatus" {
+                s.sync = v == "on";
             } else if let (Some(c), Some(p)) =
                 (CATEGORIES.iter().position(|n| *n == k), PALETTE.iter().position(|(n, _)| *n == v))
             {
@@ -126,8 +133,8 @@ impl Settings {
     }
 
     fn save(&self, path: &Path) {
-        let auto = if self.auto_update { "on" } else { "off" };
-        let mut out = format!("Brightness={}\nAutoUpdate={auto}\n", self.brightness);
+        let on = |v| if v { "on" } else { "off" };
+        let mut out = format!("Brightness={}\nAutoUpdate={}\nSyncStatus={}\n", self.brightness, on(self.auto_update), on(self.sync));
         for (c, name) in CATEGORIES.iter().enumerate() {
             out += &format!("{name}={}\n", PALETTE[self.colors[c]].0);
         }
@@ -150,6 +157,75 @@ enum Action {
     Brightness(u8),
     Autostart,
     AutoUpdate,
+    Sync,
+}
+
+/// Decides when a status change in one app has to be copied to the other. Arrays are [Teams, Wildix].
+#[derive(Default)]
+struct Sync {
+    seen: [Option<usize>; 2],    // at the previous tick
+    settled: [Option<usize>; 2], // last status that lasted two ticks
+    echo: [Option<usize>; 2],    // set by us, so its arrival is not a change made by the user
+    want: Option<(usize, usize)>, // (app, status) still to be set
+    tries: u32,
+    next_try: Option<Instant>,
+    job: Option<Receiver<Result<(), String>>>,
+}
+
+impl Sync {
+    /// Offline is never copied: it usually means that an app is starting or has lost its connection.
+    fn observe(&mut self, teams: Option<usize>, wildix: Option<usize>) {
+        // Wildix has no Do not disturb, its Busy is the counterpart.
+        let now = [teams, wildix].map(|s| s.filter(|&c| c != OFFLINE).map(|c| if c == 2 { 1 } else { c }));
+        for app in [0, 1] {
+            let other = 1 - app;
+            if now[app].is_some() && now[app] == self.seen[app] && now[app] != self.settled[app] {
+                let before = self.settled[app].replace(now[app].unwrap());
+                let echo = self.echo[app].take() == now[app];
+                if before.is_some() && !echo {
+                    self.want = now[app].map(|status| (other, status));
+                    (self.tries, self.next_try) = (0, None);
+                }
+            }
+        }
+        // Done, or the other app is not online.
+        self.want = self.want.filter(|&(app, status)| now[app].is_some_and(|s| s != status));
+        self.seen = now;
+    }
+
+    /// Called every tick; sets one status at a time, off the UI thread. Returns a line for the log.
+    fn poll(&mut self, teams: Option<usize>, wildix: Option<usize>, enabled: bool) -> Option<String> {
+        // Nothing is observed while a status is being set, so a half-done change is not copied back.
+        if let Some(job) = &self.job {
+            let result = match job.try_recv() {
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => Err("crashed".into()),
+                Ok(result) => result,
+            };
+            self.job = None;
+            if result.is_ok() || self.tries >= SYNC_TRIES {
+                self.want = None;
+            }
+            if let Err(e) = result {
+                return Some(format!("Sync failed: {e}"));
+            }
+        }
+        self.observe(teams, wildix);
+        if !enabled {
+            self.want = None;
+        }
+        let (app, status) = self.want?;
+        if self.next_try.is_some_and(|t| Instant::now() < t) {
+            return None;
+        }
+        self.tries += 1;
+        self.next_try = Some(Instant::now() + SYNC_RETRY);
+        self.echo[app] = Some(status);
+        let (tx, rx) = channel();
+        thread::spawn(move || tx.send(sync::set_status(app == 0, status)));
+        self.job = Some(rx);
+        Some(format!("Sync: setting {} to {}", ["Teams", "Wildix"][app], CATEGORIES[status]))
+    }
 }
 
 struct App {
@@ -160,6 +236,7 @@ struct App {
     forced: Option<usize>,
     tail: Tail,
     wildix: Wildix,
+    sync: Sync,
     api: Option<hidapi::HidApi>,
     log: Option<File>,
     last_logged: [&'static str; 2], // Teams, Wildix
@@ -221,6 +298,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         brightness.append(&check(&format!("{b} %"), Action::Brightness(b)))?;
     }
 
+    let sync = check(t("Sync Teams and Wildix", "Teams und Wildix abgleichen"), Action::Sync);
     let autostart = check(t("Start with Windows", "Mit Windows starten"), Action::Autostart);
     let auto_update = check(t("Install updates automatically", "Updates automatisch installieren"), Action::AutoUpdate);
     let status_item = MenuItem::new("Teams: …", false, None);
@@ -238,6 +316,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &colours,
         &brightness,
         &PredefinedMenuItem::separator(),
+        &sync,
         &autostart,
         &auto_update,
         &update_item,
@@ -257,6 +336,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         forced: None,
         tail: Tail::default(),
         wildix: Wildix::default(),
+        sync: Sync::default(),
         api: None,
         last_logged: [""; 2],
         last_ui: (String::new(), [0; 3]),
@@ -309,8 +389,9 @@ impl App {
                 Action::Brightness(b) => self.settings.brightness = b,
                 Action::Autostart => set_autostart(!autostart_enabled()),
                 Action::AutoUpdate => self.settings.auto_update = !self.settings.auto_update,
+                Action::Sync => self.settings.sync = !self.settings.sync,
             }
-            if matches!(a, Action::Color(..) | Action::Brightness(_) | Action::AutoUpdate) {
+            if matches!(a, Action::Color(..) | Action::Brightness(_) | Action::AutoUpdate | Action::Sync) {
                 self.settings.save(&self.data.join("settings.ini"));
             }
         }
@@ -328,6 +409,7 @@ impl App {
                 Action::Brightness(b) => self.settings.brightness == b,
                 Action::Autostart => autostart,
                 Action::AutoUpdate => self.settings.auto_update,
+                Action::Sync => self.settings.sync,
             });
         }
     }
@@ -367,9 +449,9 @@ impl App {
     }
 
     fn tick(&mut self) {
-        let running = process_running("ms-teams.exe");
+        let running = process_running(sync::TEAMS_EXE);
         let teams = if running { self.tail.poll(&self.teams_logs) } else { None };
-        let wildix_running = process_running("Wildix Collaboration 7.exe");
+        let wildix_running = process_running(sync::WILDIX_EXE);
         let wildix = self.wildix.poll(&self.wildix_log, wildix_running);
         let (teams_text, teams_shown) = status_text(teams, running);
         let (wildix_text, wildix_shown) = status_text(wildix, wildix_running);
@@ -381,6 +463,9 @@ impl App {
             self.write_log(&format!("Wildix: {wildix_text}"));
         }
         self.poll_update();
+        if let Some(line) = self.sync.poll(teams, wildix, self.settings.sync) {
+            self.write_log(&line);
+        }
 
         let cat = self.forced.or(combine(teams, wildix)).unwrap_or(OFFLINE);
         let [r, g, b] = self.settings.rgb(cat);
@@ -766,12 +851,72 @@ mod tests {
         assert_eq!(combine(None, None), None);
     }
 
+    #[test]
+    fn sync_copies_only_real_changes() {
+        const TEAMS: usize = 0;
+        const WILDIX: usize = 1;
+        let mut s = Sync::default();
+        // Two ticks with these statuses; returns what should be set, as if it had then been set.
+        let mut after = |teams, wildix| {
+            s.observe(teams, wildix);
+            s.observe(teams, wildix);
+            let want = s.want.take();
+            if let Some((app, status)) = want {
+                s.echo[app] = Some(status);
+            }
+            want
+        };
+        assert_eq!(after(None, Some(0)), None);
+        assert_eq!(after(Some(3), Some(0)), None); // Teams was just started
+        assert_eq!(after(Some(0), Some(0)), None);
+        assert_eq!(after(Some(1), Some(0)), Some((WILDIX, 1)));
+        assert_eq!(after(Some(1), Some(1)), None); // our own change arrives
+        assert_eq!(after(Some(2), Some(1)), None); // Do not disturb is already Busy in Wildix
+        assert_eq!(after(Some(2), Some(0)), Some((TEAMS, 0)));
+        assert_eq!(after(Some(1), Some(0)), None); // Teams stays busy because of a meeting
+        assert_eq!(after(Some(0), Some(0)), None);
+        assert_eq!(after(Some(0), Some(OFFLINE)), None); // connection lost and back
+        assert_eq!(after(Some(0), Some(0)), None);
+        assert_eq!(after(Some(0), Some(3)), Some((TEAMS, 3)));
+        assert_eq!(after(Some(0), Some(1)), Some((TEAMS, 1))); // changed again before Teams followed
+        assert_eq!(after(Some(3), Some(1)), Some((WILDIX, 3)));
+        assert_eq!(after(None, Some(1)), None);
+
+        let mut s = Sync::default();
+        s.observe(Some(0), Some(0));
+        s.observe(Some(0), Some(0));
+        s.observe(Some(3), Some(0)); // flickers for one tick
+        s.observe(Some(0), Some(0));
+        assert_eq!(s.want, None);
+    }
+
+    /// Needs Teams and Wildix: `cargo test -- --ignored --nocapture live_sync`. Syncs for 90 s; change a status meanwhile.
+    #[test]
+    #[ignore]
+    fn live_sync() {
+        let dir = |var: &str, path: &str| PathBuf::from(env::var_os(var).unwrap()).join(path);
+        let (teams_logs, wildix_log) = (dir("LOCALAPPDATA", TEAMS_LOGS), dir("APPDATA", WILDIX_LOG));
+        let (mut t, mut w, mut s, start) = (Tail::default(), Wildix::default(), Sync::default(), Instant::now());
+        let mut last = (None, None);
+        while start.elapsed() < Duration::from_secs(90) {
+            let now = (t.poll(&teams_logs), w.poll(&wildix_log, true));
+            if now != last {
+                println!("{} Teams {:?}, Wildix {:?}", super::now(), now.0.map(|c| CATEGORIES[c]), now.1.map(|c| CATEGORIES[c]));
+                last = now;
+            }
+            if let Some(line) = s.poll(now.0, now.1, true) {
+                println!("{} {line}", super::now());
+            }
+            thread::sleep(Duration::from_secs(2));
+        }
+    }
+
     /// Needs Wildix Collaboration 7: `cargo test -- --ignored --nocapture live`.
     #[test]
     #[ignore]
     fn live_wildix_status() {
         let log = PathBuf::from(env::var_os("APPDATA").unwrap()).join(WILDIX_LOG);
-        let status = Wildix::default().poll(&log, process_running("Wildix Collaboration 7.exe")).map(|c| CATEGORIES[c]);
+        let status = Wildix::default().poll(&log, process_running(sync::WILDIX_EXE)).map(|c| CATEGORIES[c]);
         println!("Wildix: {status:?}");
         assert!(status.is_some());
     }
@@ -801,7 +946,7 @@ mod tests {
     #[test]
     fn settings_round_trip_and_colours() {
         let path = env::temp_dir().join("presence-beacon-test.ini");
-        let s = Settings { colors: [5, 1, 4, 3, 8], brightness: 50, auto_update: false };
+        let s = Settings { colors: [5, 1, 4, 3, 8], brightness: 50, auto_update: false, sync: true };
         s.save(&path);
         assert_eq!(Settings::load(&path), s);
         fs::write(&path, "Brightness=33\nBusy=Pink\nAway=Cyan\njunk\n").unwrap();

@@ -39,6 +39,7 @@ The tray icon shows the current colour. Click it for:
 | Manual override | Shows a fixed status, or turns the light off, until you choose *Follow Teams and Wildix* again or restart the app |
 | Colours | Sets the colour for each status |
 | Brightness | 10 to 100 % |
+| Sync Teams and Wildix | Copies a status change in one app to the other, see below. Off by default |
 | Start with Windows | Turns autostart on or off |
 | Install updates automatically | Turns automatic updates on or off |
 | Check for updates | Checks now, and installs a newer version if there is one |
@@ -46,6 +47,24 @@ The tray icon shows the current colour. Click it for:
 | Quit | Turns the light off and exits |
 
 Settings and the log are in `%LOCALAPPDATA%\PresenceBeacon`.
+
+## Sync Teams and Wildix
+
+Turn on *Sync Teams and Wildix* in the tray menu, and a status you change in one app is set in the other a few seconds later. This also happens locally, without a sign-in or cloud service.
+
+| Change | Result in the other app |
+|---|---|
+| Wildix: Available | Teams: status is reset, so Teams shows Available unless a meeting or an idle PC says otherwise |
+| Wildix: Busy, or in a call | Teams: Busy |
+| Wildix: Away | Teams: Appear away |
+| Teams: Available | Wildix: Available |
+| Teams: Busy, in a call or meeting, Do not disturb | Wildix: Busy |
+| Teams: Away, Be right back, or the PC is idle | Wildix: Away |
+
+- **Wildix Busy can affect your calls.** Depending on your Wildix call settings for Busy, calls may not ring during a Teams meeting.
+- Offline is not copied. Turning the sync on does not change anything until the next status change.
+- Neither app has a local command for this, so Presence Beacon operates their status menus through Windows UI Automation, the interface that screen readers use. The Teams menu opens for about a second and can take the keyboard focus during that time. If Teams is closed to the tray, it appears in the taskbar for that moment.
+- Both apps have to be running. If a status cannot be set, for example because another menu is open, the app tries again every minute, up to five times.
 
 ## Updates
 
@@ -76,7 +95,7 @@ recv [wss:8] <- 'https://app.wildix.com' (340): {…,"message":"M_HEADSET","msgd
 
 **Light.** The app sends 64-byte HID reports with the colour and a 15-second keepalive. If the app stops for any reason, the light turns itself off.
 
-**Limits.** Both log formats are undocumented and can change with any Teams or Wildix update. Classic Teams is not supported, and neither is Wildix in a browser. WIService can also detect a Busylight through its headset integration, so the two may briefly overwrite each other.
+**Limits.** Both log formats and the status menus used for the sync are undocumented and can change with any Teams or Wildix update. Classic Teams is not supported, and neither is Wildix in a browser. WIService can also detect a Busylight through its headset integration, so the two may briefly overwrite each other.
 
 ## Troubleshooting
 

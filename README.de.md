@@ -39,6 +39,7 @@ Das Symbol im Infobereich zeigt die aktuelle Farbe. Ein Klick darauf öffnet das
 | Status manuell setzen | Zeigt einen festen Status oder schaltet das Licht aus, bis du wieder *Teams und Wildix folgen* wählst oder die App neu startest |
 | Farben | Legt die Farbe für jeden Status fest |
 | Helligkeit | 10 bis 100 % |
+| Teams und Wildix abgleichen | Überträgt einen Statuswechsel aus einer App in die andere, siehe unten. Standardmäßig aus |
 | Mit Windows starten | Schaltet den Autostart ein oder aus |
 | Updates automatisch installieren | Schaltet automatische Updates ein oder aus |
 | Nach Updates suchen | Sucht sofort und installiert eine neuere Version, falls vorhanden |
@@ -46,6 +47,24 @@ Das Symbol im Infobereich zeigt die aktuelle Farbe. Ein Klick darauf öffnet das
 | Beenden | Schaltet das Licht aus und beendet die App |
 
 Einstellungen und Protokoll liegen in `%LOCALAPPDATA%\PresenceBeacon`.
+
+## Teams und Wildix abgleichen
+
+Schalte im Menü *Teams und Wildix abgleichen* ein. Änderst du deinen Status in einer App, wird er wenige Sekunden später auch in der anderen gesetzt. Auch das läuft nur lokal, ohne Anmeldung und ohne Cloud-Dienst.
+
+| Änderung | Ergebnis in der anderen App |
+|---|---|
+| Wildix: Verfügbar | Teams: Der Status wird zurückgesetzt. Teams zeigt also „Verfügbar“, außer eine Besprechung oder ein unbenutzter PC spricht dagegen |
+| Wildix: Beschäftigt oder im Anruf | Teams: Beschäftigt |
+| Wildix: Abwesend | Teams: Als abwesend anzeigen |
+| Teams: Verfügbar | Wildix: Verfügbar |
+| Teams: Beschäftigt, im Anruf oder in einer Besprechung, Nicht stören | Wildix: Beschäftigt |
+| Teams: Abwesend, Bin gleich zurück oder PC unbenutzt | Wildix: Abwesend |
+
+- **„Beschäftigt“ in Wildix kann sich auf deine Anrufe auswirken.** Je nach deinen Wildix-Anrufeinstellungen für „Beschäftigt“ klingelt es während einer Teams-Besprechung möglicherweise nicht.
+- „Offline“ wird nicht übertragen. Beim Einschalten ändert sich nichts, erst der nächste Statuswechsel wird übertragen.
+- Keine der beiden Apps hat dafür einen lokalen Befehl. Presence Beacon bedient deshalb ihre Statusmenüs über die Windows-UI-Automatisierung, die auch Bildschirmleseprogramme nutzen. Das Teams-Menü öffnet sich für etwa eine Sekunde und kann in dieser Zeit den Tastaturfokus übernehmen. Ist Teams in den Infobereich geschlossen, erscheint es für diesen Moment in der Taskleiste.
+- Beide Apps müssen laufen. Lässt sich ein Status nicht setzen, zum Beispiel weil gerade ein anderes Menü offen ist, versucht es die App jede Minute erneut, höchstens fünfmal.
 
 ## Updates
 
@@ -76,7 +95,7 @@ recv [wss:8] <- 'https://app.wildix.com' (340): {…,"message":"M_HEADSET","msgd
 
 **Licht.** Die App sendet 64 Byte große HID-Reports mit der Farbe und einem Keepalive von 15 Sekunden. Endet die App aus irgendeinem Grund, schaltet sich das Licht von selbst aus.
 
-**Grenzen.** Beide Protokollformate sind nicht dokumentiert und können sich mit jedem Update von Teams oder Wildix ändern. Das klassische Teams und Wildix im Browser werden nicht unterstützt. WIService kann ein Busylight über seine Headset-Integration auch selbst erkennen, deshalb können sich beide kurz überschreiben.
+**Grenzen.** Beide Protokollformate und die Statusmenüs für den Abgleich sind nicht dokumentiert und können sich mit jedem Update von Teams oder Wildix ändern. Das klassische Teams und Wildix im Browser werden nicht unterstützt. WIService kann ein Busylight über seine Headset-Integration auch selbst erkennen, deshalb können sich beide kurz überschreiben.
 
 ## Fehlerbehebung
 
