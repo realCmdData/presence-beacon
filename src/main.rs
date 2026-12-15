@@ -28,8 +28,9 @@ const DEVICES: &[(u16, u16)] = &[
     (0x27BB, 0x3BCF),
 ];
 
-/// Status groups the user can colour. Index = category id.
+/// Status groups the user can colour. Index = category id. The English names are also the settings.ini keys.
 const CATEGORIES: [&str; 5] = ["Available", "Busy", "Do not disturb", "Away", "Offline"];
+const CATEGORIES_DE: [&str; 5] = ["Verfügbar", "Beschäftigt", "Nicht stören", "Abwesend", "Offline"]; // as in Teams
 const OFFLINE: usize = 4;
 const LIGHT_OFF: usize = CATEGORIES.len(); // manual override only
 /// Colours on the Kuando 0-100 scale.
@@ -44,7 +45,18 @@ const PALETTE: [(&str, [u8; 3]); 9] = [
     ("White", [100, 100, 100]),
     ("Off", [0, 0, 0]),
 ];
+const PALETTE_DE: [&str; 9] = ["Grün", "Rot", "Gelb", "Orange", "Blau", "Lila", "Türkis", "Weiß", "Aus"];
 const BRIGHTNESS: [u8; 5] = [10, 25, 50, 75, 100];
+
+/// Picks the text for the Windows display language. The log and settings.ini stay English.
+fn t(en: &'static str, de: &'static str) -> &'static str {
+    let lang = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    if lang & 0x3FF == 0x07 { de } else { en } // primary language id: LANG_GERMAN
+}
+
+fn category_name(c: usize) -> &'static str {
+    t(CATEGORIES[c], CATEGORIES_DE[c])
+}
 
 /// Teams availability ("BusyIdle") or badge glyph ("busy", "OofAvailable", "doNotDistrb" [sic]) -> category.
 fn category(teams: &str) -> usize {
@@ -169,35 +181,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         item
     };
 
-    let overrides = Submenu::new("Manual override", true);
-    overrides.append(&check("Follow Teams", Action::Follow))?;
+    let overrides = Submenu::new(t("Manual override", "Status manuell setzen"), true);
+    overrides.append(&check(t("Follow Teams", "Teams folgen"), Action::Follow))?;
     overrides.append(&PredefinedMenuItem::separator())?;
-    for (c, name) in CATEGORIES[..4].iter().enumerate() {
-        overrides.append(&check(&format!("Show as {name}"), Action::Force(c)))?;
+    for c in 0..OFFLINE {
+        overrides.append(&check(category_name(c), Action::Force(c)))?;
     }
-    overrides.append(&check("Light off", Action::Force(LIGHT_OFF)))?;
+    overrides.append(&check(t("Light off", "Licht aus"), Action::Force(LIGHT_OFF)))?;
 
-    let colours = Submenu::new("Colours", true);
-    for (c, name) in CATEGORIES.iter().enumerate() {
-        let sub = Submenu::new(*name, true);
+    let colours = Submenu::new(t("Colours", "Farben"), true);
+    for c in 0..CATEGORIES.len() {
+        let sub = Submenu::new(category_name(c), true);
         for (p, (colour, _)) in PALETTE.iter().enumerate() {
-            sub.append(&check(colour, Action::Color(c, p)))?;
+            sub.append(&check(t(colour, PALETTE_DE[p]), Action::Color(c, p)))?;
         }
         colours.append(&sub)?;
     }
 
-    let brightness = Submenu::new("Brightness", true);
+    let brightness = Submenu::new(t("Brightness", "Helligkeit"), true);
     for b in BRIGHTNESS {
         brightness.append(&check(&format!("{b} %"), Action::Brightness(b)))?;
     }
 
-    let autostart = check("Start with Windows", Action::Autostart);
-    let auto_update = check("Install updates automatically", Action::AutoUpdate);
+    let autostart = check(t("Start with Windows", "Mit Windows starten"), Action::Autostart);
+    let auto_update = check(t("Install updates automatically", "Updates automatisch installieren"), Action::AutoUpdate);
     let status_item = MenuItem::new("Teams: …", false, None);
     let light_item = MenuItem::new("Busylight: …", false, None);
-    let open_log = MenuItem::new("Open log", true, None);
-    let update_item = MenuItem::new(format!("Check for updates (v{VERSION})"), true, None);
-    let quit = MenuItem::new("Quit", true, None);
+    let open_log = MenuItem::new(t("Open log", "Protokoll öffnen"), true, None);
+    let update_item = MenuItem::new(format!("{} (v{VERSION})", t("Check for updates", "Nach Updates suchen")), true, None);
+    let quit = MenuItem::new(t("Quit", "Beenden"), true, None);
 
     let menu = Menu::new();
     menu.append_items(&[
@@ -311,7 +323,7 @@ impl App {
             return;
         }
         self.next_update = Instant::now() + UPDATE_INTERVAL;
-        self.update_item.set_text("Checking for updates…");
+        self.update_item.set_text(t("Checking for updates…", "Suche nach Updates…"));
         let (tx, rx) = channel();
         let data = self.data.clone();
         thread::spawn(move || tx.send(update(&data)));
@@ -326,9 +338,9 @@ impl App {
         let Some(result) = self.updating.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
         self.updating = None;
         let (menu, log) = match result {
-            Ok(Some(v)) => (format!("Installing v{v}…"), format!("Update: installing v{v}")),
-            Ok(None) => (format!("Up to date (v{VERSION})"), format!("Update: v{VERSION} is up to date")),
-            Err(e) => (format!("Update failed, try again (v{VERSION})"), format!("Update failed: {e}")),
+            Ok(Some(v)) => (format!("{} v{v}…", t("Installing", "Installiere")), format!("Update: installing v{v}")),
+            Ok(None) => (format!("{} (v{VERSION})", t("Up to date", "Aktuell")), format!("Update: v{VERSION} is up to date")),
+            Err(e) => (format!("{} (v{VERSION})", t("Update failed, try again", "Update fehlgeschlagen, erneut versuchen")), format!("Update failed: {e}")),
         };
         self.update_item.set_text(menu);
         self.write_log(&log);
@@ -337,10 +349,10 @@ impl App {
     fn tick(&mut self) {
         let running = teams_running();
         let teams = if running { self.tail.poll(&self.teams_logs) } else { None };
-        let teams_text = match teams {
-            Some(c) => CATEGORIES[c],
-            None if running => "unknown",
-            None => "not running",
+        let (teams_text, shown_text) = match teams {
+            Some(c) => (CATEGORIES[c], category_name(c)),
+            None if running => ("unknown", t("unknown", "unbekannt")),
+            None => ("not running", t("not running", "nicht gestartet")),
         };
         if self.last_teams != teams_text {
             self.write_log(&format!("Teams: {teams_text}"));
@@ -354,14 +366,15 @@ impl App {
         // switch itself off ~15 s after this app stops (logoff, crash, uninstall).
         let lights = send(&mut self.api, &[command([0x10, 0, r, g, b, 0, 0, 0]), command([0x8F, 0, 0, 0, 0, 0, 0, 0])]);
 
-        let mut status = format!("Teams: {teams_text}");
+        let mut status = format!("Teams: {shown_text}");
         if let Some(c) = self.forced {
-            status += &format!(" (override: {})", CATEGORIES.get(c).unwrap_or(&"light off"));
+            let name = if c == LIGHT_OFF { t("light off", "Licht aus") } else { category_name(c) };
+            status += &format!(" ({}: {name})", t("override", "manuell"));
         }
         let light = match lights {
-            0 => "Busylight: not connected".to_string(),
-            1 => "Busylight: connected".to_string(),
-            n => format!("Busylights: {n} connected"),
+            0 => t("Busylight: not connected", "Busylight: nicht verbunden").to_string(),
+            1 => t("Busylight: connected", "Busylight: verbunden").to_string(),
+            n => format!("Busylights: {n} {}", t("connected", "verbunden")),
         };
         // Tray icon shows the chosen colour at full strength so dimmed settings stay visible.
         let shown = if cat == LIGHT_OFF { [0; 3] } else { PALETTE[self.settings.colors[cat]].1 };

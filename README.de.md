@@ -1,0 +1,105 @@
+# Presence Beacon
+
+[English](README.md) · **Deutsch**
+
+Zeigt deinen Microsoft-Teams-Status auf einem [Kuando Busylight](https://busylight.com/) an. Presence Beacon ist eine kleine, in Rust geschriebene Windows-App im Infobereich der Taskleiste, die das Licht direkt über USB steuert.
+
+- **Keine Anmeldung.** Keine Azure-App-Registrierung, kein Microsoft Graph, keine Zustimmung durch Admins.
+- **Keine Herstellersoftware.** App und SDK von Kuando werden nicht benötigt.
+- **Klein.** Eine EXE, kein Fenster, kein Dienst.
+- **Deutsch und Englisch.** App und Installer richten sich nach der Windows-Anzeigesprache.
+
+| Teams-Status | Standardfarbe |
+|---|---|
+| Verfügbar | 🟢 Grün |
+| Beschäftigt, im Anruf oder in einer Besprechung | 🔴 Rot |
+| Nicht stören | 🔴 Rot |
+| Abwesend, Bin gleich zurück | 🟡 Gelb |
+| Offline oder Teams ist beendet | ⚫ Aus |
+
+## Installation
+
+1. Lade **PresenceBeaconSetup.exe** aus dem [neuesten Release](https://github.com/realCmdData/presence-beacon/releases/latest) herunter.
+2. Führe die Datei aus. Installiert wird nur für dein Benutzerkonto, Adminrechte sind nicht nötig.
+
+Die App startet sofort und danach bei jeder Windows-Anmeldung. Der Installer ist nicht signiert, deshalb kann Windows SmartScreen eine Warnung anzeigen.
+
+**Voraussetzungen:** Windows 10 oder 11 (64 Bit), das neue Microsoft Teams und ein Kuando Busylight Alpha oder Omega. Beende andere Programme, die das Licht steuern, sonst überschreiben sie sich gegenseitig.
+
+Deinstallieren kannst du die App unter *Einstellungen → Apps → Installierte Apps*.
+
+## Menü
+
+Das Symbol im Infobereich zeigt die aktuelle Farbe. Ein Klick darauf öffnet das Menü:
+
+| Eintrag | Funktion |
+|---|---|
+| Status manuell setzen | Zeigt einen festen Status oder schaltet das Licht aus, bis du wieder *Teams folgen* wählst oder die App neu startest |
+| Farben | Legt die Farbe für jeden Status fest |
+| Helligkeit | 10 bis 100 % |
+| Mit Windows starten | Schaltet den Autostart ein oder aus |
+| Updates automatisch installieren | Schaltet automatische Updates ein oder aus |
+| Nach Updates suchen | Sucht sofort und installiert eine neuere Version, falls vorhanden |
+| Protokoll öffnen | Zeigt Statuswechsel und Update-Ergebnisse (auf Englisch) |
+| Beenden | Schaltet das Licht aus und beendet die App |
+
+Einstellungen und Protokoll liegen in `%LOCALAPPDATA%\PresenceBeacon`.
+
+## Updates
+
+Die App prüft die Releases dieses Repositorys eine Minute nach dem Start und danach alle 6 Stunden. Eine neuere Version lädt sie über HTTPS herunter, vergleicht den SHA-256-Hash mit dem im Release veröffentlichten Wert, installiert sie im Hintergrund und startet neu. Solange ein Status manuell gesetzt ist, warten automatische Updates.
+
+Der Hash schützt vor beschädigten Downloads. Er schützt nicht vor einem gekaperten GitHub-Konto, weil er aus demselben Release stammt. Wenn du selbst entscheiden möchtest, schalte *Updates automatisch installieren* aus.
+
+Abgesehen von dieser Prüfung baut die App keine Netzwerkverbindungen auf.
+
+## Funktionsweise
+
+**Status.** Das neue Teams schreibt sein Taskleisten-Symbol in eine lokale Protokolldatei:
+
+```
+SetBadge Setting badge: GlyphBadge{"busy"}, overlay: Keine Elemente, Status Beschäftigt
+SetBadge Setting badge: NumericBadge{2}, overlay: 2 Elemente, Status Beschäftigt
+```
+
+Presence Beacon liest alle 2 Sekunden die neuen Zeilen. Bei ungelesenen Nachrichten bleibt nur der übersetzte Text übrig. Was er bedeutet, lernt die App aus den Zeilen, die zusätzlich ein Symbol nennen. So braucht sie keine Übersetzungstabelle. Getestet wurde sie mit Teams auf Deutsch.
+
+**Licht.** Die App sendet 64 Byte große HID-Reports mit der Farbe und einem Keepalive von 15 Sekunden. Endet die App aus irgendeinem Grund, schaltet sich das Licht von selbst aus.
+
+**Grenzen.** Das Format der Teams-Protokolle ist nicht dokumentiert und kann sich mit jedem Teams-Update ändern. Das klassische Teams wird nicht unterstützt.
+
+## Fehlerbehebung
+
+- **Das Licht bleibt aus:** Bewege den Mauszeiger auf das Symbol im Infobereich. Dort steht, ob ein Licht verbunden ist und welcher Status erkannt wurde.
+- **Die Farbe stimmt nicht:** Prüfe, ob unter *Status manuell setzen* der Eintrag *Teams folgen* ausgewählt ist, und öffne dann das Protokoll. Weicht es von Teams ab, [erstelle bitte ein Issue](https://github.com/realCmdData/presence-beacon/issues) mit deiner Teams-Version und Anzeigesprache. Hänge keine Teams-Protokolle an, denn sie enthalten persönliche Daten.
+
+## Selbst bauen
+
+Du brauchst [Rust](https://rustup.rs/) mit der MSVC-Toolchain und [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`).
+
+```powershell
+cargo test                 # Unit-Tests
+cargo test -- --ignored    # braucht zusätzlich ein angeschlossenes Licht und Teams
+.\build.ps1                # erzeugt dist\PresenceBeaconSetup.exe und dist\version.txt
+```
+
+### Release veröffentlichen
+
+1. Erhöhe `version` in `Cargo.toml`, führe `.\build.ps1` aus, committe und pushe.
+2. Erstelle das Release. Der Tag muss aus `v` und dieser Version bestehen, und beide Dateien müssen angehängt sein:
+
+```powershell
+gh release create v1.2.3 dist\PresenceBeaconSetup.exe dist\version.txt --generate-notes
+```
+
+Installierte Apps übernehmen es innerhalb von 6 Stunden.
+
+## Danksagung
+
+Das USB-Protokoll basiert auf der Arbeit von [busylight-core](https://github.com/JnyJny/busylight-core).
+
+## Lizenz
+
+[GNU General Public License v3.0](LICENSE) (GPL-3.0-only). Du darfst die App nutzen, verändern und weitergeben. Wenn du eine Version davon verbreitest, musst du den Quellcode unter derselben Lizenz bereitstellen.
+
+Dies ist ein unabhängiges Projekt. Es steht in keiner Verbindung zu Plenom (Kuando) oder Microsoft und wird von ihnen nicht unterstützt.

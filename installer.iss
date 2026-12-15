@@ -20,9 +20,16 @@ OutputBaseFilename=PresenceBeaconSetup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+ShowLanguageDialog=no
 UninstallDisplayIcon={app}\presence-beacon.exe
 
+[Languages]
+; Setup picks the Windows display language and falls back to the first entry.
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "de"; MessagesFile: "compiler:Languages\German.isl"
+
 [Files]
+Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcExe}"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
@@ -36,7 +43,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PresenceBeacon"; ValueData: """{app}\presence-beacon.exe"""; Flags: uninsdeletevalue; Check: IsFirstInstall
 
 [Run]
-Filename: "{app}\presence-beacon.exe"; Description: "Start Presence Beacon now"; Flags: nowait postinstall
+Filename: "{app}\presence-beacon.exe"; Description: "{cm:LaunchProgram,Presence Beacon}"; Flags: nowait postinstall
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM presence-beacon.exe"; Flags: runhidden; RunOnceId: "StopApp"

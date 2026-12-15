@@ -1,10 +1,13 @@
 # Presence Beacon
 
+**English** · [Deutsch](README.de.md)
+
 Makes a [Kuando Busylight](https://busylight.com/) follow your Microsoft Teams status. It is a small Windows tray app written in Rust that talks to the light directly over USB.
 
 - **No sign-in.** No Azure app registration, no Microsoft Graph, no admin consent.
 - **No vendor software.** The Kuando app and SDK are not needed.
 - **Small.** One exe, no window, no service.
+- **English and German.** The app and the installer follow the Windows display language.
 
 | Teams status | Default colour |
 |---|---|
@@ -94,5 +97,9 @@ Installed copies pick it up within 6 hours.
 ## Credits
 
 The USB protocol is based on the work in [busylight-core](https://github.com/JnyJny/busylight-core).
+
+## License
+
+[GNU General Public License v3.0](LICENSE) (GPL-3.0-only). You may use, change and share it. If you distribute a version of it, you must provide its source code under the same license.
 
 This is an independent project. It is not affiliated with or endorsed by Plenom (Kuando) or Microsoft.
